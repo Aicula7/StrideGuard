@@ -21,7 +21,7 @@ struct SerialApi {
  void printf(const char* fmt,...){char b[4096];va_list args;va_start(args,fmt);vsnprintf(b,sizeof(b),fmt,args);va_end(args);output+=b;}
 };
 inline SerialApi Serial;
-struct WireApi{void begin(){}};
+struct WireApi{void begin(){} void setClock(unsigned){}};
 inline WireApi Wire;
 struct sensors_event_t {struct Vector {float x=0,y=0,z=0;} acceleration,gyro;};
 inline sensors_event_t mockAcceleration,mockAngularRate;
@@ -46,6 +46,8 @@ inline int xTaskCreate(void(*)(void*),const char*,int,void*,int,void*){return pd
 inline unsigned pdMS_TO_TICKS(unsigned n){return n;}
 inline void vTaskDelay(unsigned){}
 inline uint32_t esp_random(){return 123456789;}
+constexpr int ESP_BLE_PWR_TYPE_DEFAULT=0, ESP_BLE_PWR_TYPE_ADV=1, ESP_BLE_PWR_TYPE_CONN_HDL0=2, ESP_PWR_LVL_P6=6;
+inline int esp_ble_tx_power_set(int,int){return 0;}
 class BLEUUID{public:explicit BLEUUID(const char* uuid):value(uuid){}std::string value;};
 using esp_bd_addr_t=uint8_t[6];
 constexpr int ESP_OK=0;
@@ -77,7 +79,7 @@ public:
 };
 class BLEService{public:BLECharacteristic* createCharacteristic(const char*,int){return new BLECharacteristic;}void start(){}};
 class BLEServer{public:void setCallbacks(BLEServerCallbacks*){}BLEService* createService(const char*){return new BLEService;}};
-class BLEAdvertising{public:void addServiceUUID(const char*){}void setScanResponse(bool){}};
+class BLEAdvertising{public:void addServiceUUID(const char*){}void setScanResponse(bool){} void setMinPreferred(int){} void setMaxPreferred(int){}};
 class BLEAdvertisedDevice{public:bool haveServiceUUID(){return true;}bool isAdvertisingService(BLEUUID){return true;}};
 class BLEAdvertisedDeviceCallbacks{public:virtual ~BLEAdvertisedDeviceCallbacks(){}virtual void onResult(BLEAdvertisedDevice){}};
 class BLEScan{public:void start(int,bool){}void stop(){}void clearResults(){}void setAdvertisedDeviceCallbacks(BLEAdvertisedDeviceCallbacks*){}void setActiveScan(bool){}};

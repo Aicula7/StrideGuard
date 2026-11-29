@@ -9,15 +9,15 @@ root = Path(__file__).resolve().parent
 mock = root / 'mocks'
 # Wrapper headers are generated for the host include path, never for Arduino.
 headers = ['Arduino.h', 'Wire.h', 'Adafruit_LSM6DS3TRC.h', 'BLEDevice.h', 'BLE2902.h',
-           'esp_system.h', 'esp_gattc_api.h', 'Adafruit_DRV2605.h', 'freertos/FreeRTOS.h', 'freertos/queue.h', 'freertos/task.h']
+           'esp_system.h', 'esp_bt.h', 'esp_gattc_api.h', 'Adafruit_DRV2605.h', 'freertos/FreeRTOS.h', 'freertos/queue.h', 'freertos/task.h']
 with tempfile.TemporaryDirectory() as temporary:
     temp = Path(temporary)
     for name in headers:
         header = temp / name
         header.parent.mkdir(parents=True, exist_ok=True)
         header.write_text('#include "MockApi.h"\n')
-    for test in ['detector_protocol_test', 'foot_flow_test', 'wrist_flow_test']:
-        exe = temp / test
+    for test in ['reliable_alerts_test', 'detector_protocol_test', 'foot_flow_test', 'wrist_flow_test']:
+        exe = temp / (test + ('.exe' if __import__('os').name == 'nt' else ''))
         subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-DCONFIG_BLUEDROID_ENABLED', '-I' + str(temp), '-I' + str(mock),
                         str(root / (test + '.cpp')), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)

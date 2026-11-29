@@ -12,9 +12,11 @@
 #include "GaitEventProtocol.h"
 #include "GaitMonitor.h"
 #include "WalkingConfig.h"
+#include "ReliableAlerts.h"
 
 Adafruit_LSM6DS3TRC imu;
 GaitMonitor::Detector detector;
+ReliableAlerts::Detector alertDetector;
 
 BLECharacteristic* events = nullptr;
 QueueHandle_t priorityQueue = nullptr, rawQueue = nullptr, commandQueue = nullptr;
@@ -25,6 +27,7 @@ std::atomic<uint32_t> txDrops(0);
 uint32_t bootSession = 0, eventSequence = 0, sampleGaps = 0, badSamples = 0;
 uint32_t lastSampleMs = 0, lastRawMs = 0, lastStatusMs = 0, settleStartMs = 0;
 uint32_t lastAcceptedContactMs = 0;
+uint32_t localSamples = 0, offlineAlerts = 0;
 char rollAxis = DefaultRollAxis;
 bool rollConfirmed = DefaultRollAxisConfirmed, monitoring = true, settled = false;
 bool wasConnected = false;
@@ -74,7 +77,7 @@ void publishBaseline() {
     bootSession,
     GaitEvents::u16(detector.baselineStrideMs()),
     GaitEvents::u16(detector.strideToleranceMs()),
-    GaitEvents::u16(detector.impactThresholdG() * 100),
+    GaitEvents::u16(ReliableAlerts::ImpactTriggerG * 100),
     stateFlags()
   };
   enqueue(p);
@@ -119,6 +122,8 @@ void resetSettleAccumulators() {
 void handleCommand(char c) {
   if (c == '\r' || c == '\n' || c == ' ') return;
   bool accepted = true;
+  if (c == 'r' || c == 'w' || c == 'd' || c == 'x' || c == 'y' || c == 'z' || c == 'n') alertDetector.reset();
+  if (c == 'p' || c == 'g') alertDetector.interrupt();
   switch (c) {
     case 'x': case 'y': case 'z':
       rollAxis = c;
@@ -157,9 +162,14 @@ void handleCommand(char c) {
 }
 
 void sendAlert(GaitEvents::Kind kind, uint32_t time, uint16_t primary, int16_t secondary) {
-  if (!detector.calibrated()) return; // Hard guard: never send alerts during calibration
+  if (kind == GaitEvents::Timing && !detector.calibrated()) return;
+  // Impact and roll are independent of the walking baseline.
   auto p = GaitEvents::make(kind, time);
   p.data.alert = {bootSession, ++eventSequence, primary, secondary};
+  if (!connected.load()) {
+    ++offlineAlerts;
+    Serial.printf("# OFFLINE_ALERT kind=%u sequence=%lu (not replayed)\n", static_cast<unsigned>(kind), static_cast<unsigned long>(eventSequence));
+  }
   enqueue(p);
 }
 
@@ -219,7 +229,9 @@ void setup() {
   if (xTaskCreate(transmitTask, "gait_tx", 4096, nullptr, 1, nullptr) != pdPASS) {
     Serial.println("# FATAL TX_TASK_FAILED"); for (;;) delay(1000);
   }
-  Serial.println("# READY automatic walking mode; waiting for wrist receiver.");
+  settleStartMs = millis();
+  resetSettleAccumulators();
+  Serial.println("# READY build=YUNZHE_RELIABLE_STAGE2; stand still for 3 seconds; sampling independent of BLE.");
 }
 
 void loop() {
@@ -228,21 +240,15 @@ void loop() {
   const bool linked = connected.load();
   if (linked != wasConnected) {
     wasConnected = linked;
-    detector.interrupt();
     if (linked) {
-      settleStartMs = millis();
-      settled = false;
-      lastStatusMs = millis();
-      lastAcceptedContactMs = 0;
-      resetSettleAccumulators();
       publishStatus();
-      Serial.println("# LINK connected; stand still for 3 seconds (calibrating gyro & gravity).");
+      publishBaseline();
+      Serial.println("# LINK connected; acquisition continues.");
     } else {
       xQueueReset(rawQueue);
       xQueueReset(priorityQueue);
       xQueueReset(commandQueue);
-      settled = false;
-      Serial.println("# LINK disconnected; acquisition paused, baseline retained.");
+      Serial.println("# LINK disconnected; acquisition continues locally; offline packets are not replayed.");
     }
   }
 
@@ -251,12 +257,12 @@ void loop() {
   while (xQueueReceive(commandQueue, &c, 0) == pdTRUE) handleCommand(c);
 
   const uint32_t now = millis();
-  if (!linked) { delay(1); return; }
 
   if (now - lastStatusMs >= 1000) {
     lastStatusMs = now;
     publishStatus();
     publishBaseline();
+    Serial.printf("# FOOT_HEALTH linked=%d settled=%d monitoring=%d samples=%lu baseline=%u/%u gaps=%lu bad=%lu tx_drops=%lu offline_alerts=%lu\n", linked, settled, monitoring, static_cast<unsigned long>(localSamples), static_cast<unsigned>(detector.baselineCount()), static_cast<unsigned>(detector.settings().baselineTarget), static_cast<unsigned long>(sampleGaps), static_cast<unsigned long>(badSamples), static_cast<unsigned long>(txDrops.load()), static_cast<unsigned long>(offlineAlerts));
   }
 
   if (now - lastSampleMs < SamplePeriodMs) { delay(1); return; }
@@ -266,6 +272,7 @@ void loop() {
   if (!imu.getEvent(&acceleration, &angularRate, &temperature)) {
     ++badSamples;
     detector.interrupt();
+    alertDetector.interrupt();
     return;
   }
   const auto& a = acceleration.acceleration;
@@ -274,8 +281,11 @@ void loop() {
       !std::isfinite(w.x) || !std::isfinite(w.y) || !std::isfinite(w.z)) {
     ++badSamples;
     detector.interrupt();
+    alertDetector.interrupt();
     return;
   }
+
+  ++localSamples;
 
   // Standstill calibration: measures gyro zero-bias and vertical gravity unit vector
   if (!settled) {
@@ -305,6 +315,7 @@ void loop() {
       }
       settled = true;
       detector.interrupt();
+      alertDetector.interrupt();
       publishStatus();
       publishBaseline();
       Serial.printf("# CALIBRATION gyro_bias=(%.4f,%.4f,%.4f) grav_unit=(%.2f,%.2f,%.2f)\n",
@@ -344,14 +355,23 @@ void loop() {
   const bool clipped = std::max({std::fabs(a.x), std::fabs(a.y), std::fabs(a.z)}) >= 7.84f * GaitMonitor::Gravity ||
                        std::max({std::fabs(corrWx), std::fabs(corrWy), std::fabs(corrWz)}) * DegPerRad >= 1960;
 
-  const auto result = detector.observe(now, magnitude, verticalG, rollDps, clipped, rollConfirmed, isTurning);
-  if (result.gap) ++sampleGaps;
-
-  if (!result.contact && result.airborneRollAlert && detector.calibrated()) {
-    sendAlert(GaitEvents::SuddenRoll, result.contactMs,
-              GaitEvents::u16(result.rollPeakDps), GaitEvents::i16(result.rollAngleDeg * 10));
-    return;
+  // Dedicated walking-event detector: no baseline gate or contact window.
+  const auto alert = alertDetector.observe(now, magnitude, rollDps, clipped, rollConfirmed);
+  if (alert.hardLanding) {
+    Serial.printf("# FOOT_ALERT HARD_LANDING g=%.2f threshold=%.2f\n", alert.impactG, ReliableAlerts::ImpactTriggerG);
+    sendAlert(GaitEvents::HardLanding, now, GaitEvents::u16(alert.impactG * 100),
+              GaitEvents::i16(ReliableAlerts::ImpactTriggerG * 100));
   }
+  if (alert.suddenRoll) {
+    Serial.printf("# FOOT_ALERT SUDDEN_ROLL rate=%.1f angle=%.1f axis=%c\n", alert.rollDps, alert.rollDeg, rollAxis);
+    sendAlert(GaitEvents::SuddenRoll, now, GaitEvents::u16(alert.rollDps),
+              GaitEvents::i16(alert.rollDeg * 10));
+  }
+
+  // Retain existing contact/stride/baseline statistics. Disable the legacy
+  // roll trigger so it cannot reset timing or produce duplicate alerts.
+  const auto result = detector.observe(now, magnitude, verticalG, rollDps, clipped, false, isTurning);
+  if (result.gap) ++sampleGaps;
 
   if (!result.contact) return;
 
@@ -361,14 +381,7 @@ void loop() {
   lastAcceptedContactMs = result.contactMs;
 
   if (detector.calibrated()) {
-    if (result.suddenRoll) {
-      sendAlert(GaitEvents::SuddenRoll, result.contactMs,
-                GaitEvents::u16(result.rollPeakDps), GaitEvents::i16(result.rollAngleDeg * 10));
-    }
-    if (result.hardLanding) {
-      sendAlert(GaitEvents::HardLanding, result.contactMs,
-                GaitEvents::u16(result.peakImpactG * 100), GaitEvents::i16(detector.impactThresholdG() * 100));
-    }
+    // Only the dedicated detector emits impact and roll events.
     if (result.timingAlert) {
       sendAlert(GaitEvents::Timing, result.contactMs,
                 result.strideMs, GaitEvents::i16(detector.baselineStrideMs()));
@@ -376,8 +389,7 @@ void loop() {
   }
 
   uint16_t flags = (result.clipped ? GaitEvents::Clipped : 0) |
-                   (result.suddenRoll ? GaitEvents::RollAlert : 0) |
-                   (result.hardLanding ? GaitEvents::ImpactAlert : 0) |
+                   // Impact/roll are represented by their dedicated alert packets.
                    (result.timingAlert ? GaitEvents::TimingAlert : 0) |
                    (result.intervalValid ? GaitEvents::ValidInterval : 0) |
                    (result.baselineAccepted ? GaitEvents::BaselineAccepted : 0) |

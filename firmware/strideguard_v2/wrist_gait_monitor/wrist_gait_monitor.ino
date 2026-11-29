@@ -17,6 +17,13 @@ uint8_t hapticPhase=0,hapticPhases=0,hapticPriority=0;
 uint32_t phaseStartMs=0;
 constexpr uint32_t PulseMs=110;
 constexpr uint8_t DriveLevel=0x40;
+constexpr uint8_t HapticQueueCapacity=16;
+uint8_t hapticQueue[HapticQueueCapacity]={};
+uint8_t hapticHead=0,hapticCount=0;
+uint32_t hapticDrops=0;
+constexpr uint32_t InterPatternGapMs=110;
+uint32_t patternEndedMs=0;
+bool patternGap=false;
 BLEClient* client=nullptr;
 BLEScan* scanner=nullptr;
 BLERemoteCharacteristic* control=nullptr;
@@ -81,24 +88,50 @@ void stopPattern() {
   if (hapticReady) drv.setRealtimeValue(0);
   hapticPhase=hapticPhases=hapticPriority=0;
 }
+void clearPatterns() {
+  stopPattern(); hapticHead=hapticCount=0; patternGap=false;
+}
 bool startPattern(uint8_t pulses) {
-  if (!hapticReady || (hapticPhases && pulses<hapticPriority)) return false;
-  stopPattern(); hapticPriority=pulses; hapticPhases=pulses*2-1;
+  if (!hapticReady || !pulses || hapticPhases) return false;
+  hapticPriority=pulses; hapticPhases=pulses*2-1; hapticPhase=0;
   phaseStartMs=millis(); drv.setRealtimeValue(DriveLevel);
   return true;
 }
+bool queuePattern(uint8_t pulses) {
+  if (!hapticReady || !pulses) return false;
+  if (!hapticPhases && !hapticCount && !patternGap) return startPattern(pulses);
+  if (hapticCount>=HapticQueueCapacity) {
+    ++hapticDrops;
+    Serial.printf("# QUALITY HAPTIC_QUEUE_FULL total=%lu\n",static_cast<unsigned long>(hapticDrops));
+    return false;
+  }
+  hapticQueue[(hapticHead+hapticCount)%HapticQueueCapacity]=pulses;
+  ++hapticCount;
+  return true;
+}
 void updatePattern() {
-  if (!hapticPhases || millis()-phaseStartMs<PulseMs) return;
-  if (++hapticPhase==hapticPhases) { stopPattern(); return; }
-  phaseStartMs=millis(); drv.setRealtimeValue(hapticPhase%2==0 ? DriveLevel : 0);
+  const uint32_t now=millis();
+  if (hapticPhases && now-phaseStartMs>=PulseMs) {
+    if (++hapticPhase==hapticPhases) {
+      stopPattern(); patternEndedMs=now; patternGap=true;
+    } else {
+      phaseStartMs=now; drv.setRealtimeValue(hapticPhase%2==0 ? DriveLevel : 0);
+    }
+  }
+  if (patternGap && now-patternEndedMs>=InterPatternGapMs) patternGap=false;
+  if (!hapticPhases && !patternGap && hapticCount) {
+    const uint8_t pulses=hapticQueue[hapticHead];
+    hapticHead=(hapticHead+1)%HapticQueueCapacity; --hapticCount;
+    startPattern(pulses);
+  }
 }
 void printHelp() {
   Serial.println("# HELP Protocol V2 | foot detector ~100 Hz | wireless raw trace ~50 Hz | baud=115200");
   Serial.println("# HELP PC commands: r=recalibrate; p=pause; g=resume; w=walking/reset; d=handheld/reset");
-  Serial.println("# HELP x/y/z=confirm SENSOR roll axis and RESET baseline; n=disable roll/reset; s=status");
-  Serial.println("# HELP Axis must point along shoe heel-to-toe. Roll detection OFF until confirmed; timing/impact still work.");
+  Serial.println("# HELP x/y/z=confirm SENSOR roll axis; n=disable roll; s=status (baseline retained)");
+  Serial.println("# HELP Roll axis defaults to X; verify physical heel-to-toe axis; n disables roll.");
   Serial.println("# HELP t=toggle raw rows on PC (radio continues); v=test 3-pulse motor pattern; h=help");
-  Serial.println("# HELP ALERT TIMING_DEVIATION=1 pulse; HARD_LANDING=2 pulses; SUSPECTED_SUDDEN_ROLL=3 pulses");
+  Serial.println("# HELP ALERT TIMING_DEVIATION=log only; HARD_LANDING=2 pulses; SUSPECTED_SUDDEN_ROLL=3 pulses");
   Serial.println("# HELP CALIBRATING=learning baseline; WITHIN_BASELINE=within tested timing/impact limits, not a medical judgement");
   Serial.println("# HELP Single-foot interval: same foot contact to next contact, NOT left+right step count.");
   Serial.println("# HELP Stopping/very long intervals may be rejected, rather than generating timing alerts.");
@@ -196,7 +229,7 @@ void printState(uint16_t state,uint32_t time) {
       state&GaitEvents::Ready ? "READY" : "CALIBRATING",GaitEvents::axis(state),
       state&GaitEvents::AxisConfirmed ? "ENABLED" : "DISABLED_AXIS_UNCONFIRMED");
 }
-void processPacket(const GaitEvents::Packet& p) {
+bool processPacket(const GaitEvents::Packet& p) {
   lastPacketAt=millis();
   switch(p.kind) {
     case GaitEvents::Raw: {
@@ -231,11 +264,10 @@ void processPacket(const GaitEvents::Packet& p) {
       observeSession(b.bootSession);
       if (!seenBaseline || b.strideMs!=lastStride || b.toleranceMs!=lastTolerance || b.impactCentiG!=lastImpact) {
         seenBaseline=true; lastStride=b.strideMs; lastTolerance=b.toleranceMs; lastImpact=b.impactCentiG;
-        Serial.printf("# BASELINE READY foot_ms=%lu stride_center_ms=%u timing_tolerance_ms=%u timing_range_ms=%u..%u hard_landing_threshold_g=%.2f roll_rate_threshold_dps=%u roll_angle_threshold_deg=%u\n",
+        Serial.printf("# BASELINE READY foot_ms=%lu stride_center_ms=%u timing_tolerance_ms=%u timing_range_ms=%u..%u hard_landing_threshold_g=%.2f roll_rate_threshold_dps=180 roll_angle_threshold_deg=15\n",
             static_cast<unsigned long>(p.timestampMs),b.strideMs,b.toleranceMs,
             b.strideMs>b.toleranceMs ? b.strideMs-b.toleranceMs : 0,b.strideMs+b.toleranceMs,
-            b.impactCentiG/100.0f,b.state&GaitEvents::Handheld ? 100u : 250u,
-            b.state&GaitEvents::Handheld ? 10u : 12u);
+            b.impactCentiG/100.0f);
       }
       break;
     }
@@ -262,7 +294,7 @@ void processPacket(const GaitEvents::Packet& p) {
       const auto& a=p.data.alert; observeSession(a.bootSession);
       if (seenAlert) {
         uint32_t advance=a.sequence-lastSequence;
-        if (!advance || advance>=0x80000000u) return;
+        if (!advance || advance>=0x80000000u) return false;
         if (advance>1) Serial.printf("# QUALITY MISSED_ALERTS count=%lu\n",static_cast<unsigned long>(advance-1));
       } else if (a.sequence>1) {
         Serial.printf("# QUALITY EARLIER_ALERTS_NOT_RECEIVED count=%lu\n",static_cast<unsigned long>(a.sequence-1));
@@ -270,17 +302,16 @@ void processPacket(const GaitEvents::Packet& p) {
       seenAlert=true; lastSequence=a.sequence;
       const char* haptic=hapticReady ? "AVAILABLE" : "UNAVAILABLE_SERIAL_ONLY";
       if (p.kind==GaitEvents::Timing) {
-        const bool played=startPattern(1);
-        Serial.printf("# ALERT type=TIMING_DEVIATION foot_ms=%lu stride_ms=%u baseline_ms=%d rule=latest_outlier_AND_at_least_3_of_last_5_outliers requested_vibration_pulses=1 motor_action=%s haptic=%s\n",
-            static_cast<unsigned long>(p.timestampMs),a.primary,a.secondary,played?"STARTED":"SUPPRESSED_OR_UNAVAILABLE",haptic);
+        Serial.printf("# ALERT type=TIMING_DEVIATION foot_ms=%lu stride_ms=%u baseline_ms=%d requested_vibration_pulses=0 motor_action=LOG_ONLY\n",
+            static_cast<unsigned long>(p.timestampMs),a.primary,a.secondary);
       } else if (p.kind==GaitEvents::HardLanding) {
-        const bool played=startPattern(2);
+        const bool played=queuePattern(2);
         Serial.printf("# ALERT type=HARD_LANDING foot_ms=%lu impact_peak_g=%.2f threshold_g=%.2f rule=peak_at_or_above_personal_threshold requested_vibration_pulses=2 motor_action=%s haptic=%s\n",
-            static_cast<unsigned long>(p.timestampMs),a.primary/100.0f,a.secondary/100.0f,played?"STARTED":"SUPPRESSED_OR_UNAVAILABLE",haptic);
+            static_cast<unsigned long>(p.timestampMs),a.primary/100.0f,a.secondary/100.0f,played?"ACCEPTED":"QUEUE_FULL_OR_UNAVAILABLE",haptic);
       } else {
-        const bool played=startPattern(3);
+        const bool played=queuePattern(3);
         Serial.printf("# ALERT type=SUSPECTED_SUDDEN_ROLL foot_ms=%lu roll_peak_dps=%u signed_angle_deg=%.1f rule=contact_window_rotation_rate_AND_angle requested_vibration_pulses=3 motor_action=%s haptic=%s | motion suspicion, not confirmed ankle injury\n",
-            static_cast<unsigned long>(p.timestampMs),a.primary,a.secondary/10.0f,played?"STARTED":"SUPPRESSED_OR_UNAVAILABLE",haptic);
+            static_cast<unsigned long>(p.timestampMs),a.primary,a.secondary/10.0f,played?"ACCEPTED":"QUEUE_FULL_OR_UNAVAILABLE",haptic);
       }
       break;
     }
@@ -295,13 +326,14 @@ void processPacket(const GaitEvents::Packet& p) {
       break;
     }
   }
+  return true;
 }
 void handlePcCommand(char c) {
   if (c=='\r'||c=='\n'||c==' ') return;
   if (c=='h') { printHelp(); return; }
   if (c=='t') { showRaw=!showRaw; Serial.printf("# CONTROL RAW_PC_OUTPUT=%s\n",showRaw?"ON":"OFF"); return; }
   if (c=='v') {
-    const bool started=startPattern(3);
+    const bool started=queuePattern(3);
     Serial.printf("# CONTROL MOTOR_TEST requested_pulses=3 motor_action=%s\n",started?"STARTED":"UNAVAILABLE");
     return;
   }
@@ -328,7 +360,7 @@ void setup() {
   client=BLEDevice::createClient(); client->setClientCallbacks(new ClientCallbacks());
   scanner=BLEDevice::getScan(); scanner->setAdvertisedDeviceCallbacks(new ScanCallbacks()); scanner->setActiveScan(true);
   startPhoneService();
-  printHelp(); Serial.println("# LINK WRIST_READY build=V2_PHONE_BRIDGE searching for V2 foot");
+  printHelp(); Serial.println("# LINK WRIST_READY build=YUNZHE_RELIABLE_STAGE2 searching for V2 foot");
 }
 void loop() {
   if (restartPhoneAdvertising.exchange(false)) {
@@ -338,7 +370,7 @@ void loop() {
     Serial.println("# PHONE ADVERTISING restarted");
   }
   if (disconnected.exchange(false)) {
-    subscribed=false; control=nullptr; xQueueReset(eventQueue); xQueueReset(rawQueue); stopPattern();
+    subscribed=false; control=nullptr; xQueueReset(eventQueue); xQueueReset(rawQueue); clearPatterns();
     seenRaw=false; sessionVerified=false;
 #if defined(CONFIG_BLUEDROID_ENABLED)
     if (refreshPending) {
@@ -353,13 +385,12 @@ void loop() {
   updatePattern();
   if (!subscribed) {
     // A scan can block for two seconds. Finish a local motor test first.
-    if (!hapticPhases) connectFoot();
+    if (!hapticPhases && !hapticCount && !patternGap) connectFoot();
     delay(1); return;
   }
   GaitEvents::Packet p;
   for (int i=0;i<8 && xQueueReceive(eventQueue,&p,0)==pdTRUE;++i) {
-    processPacket(p);
-    forwardToPhone(p);
+    if (processPacket(p)) forwardToPhone(p);
   }
   for (int i=0;i<4 && xQueueReceive(rawQueue,&p,0)==pdTRUE;++i) processPacket(p);
   if (!sessionVerified && millis()-subscriptionStartedMs>=SessionTimeoutMs) {

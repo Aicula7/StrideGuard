@@ -23,7 +23,15 @@ int main(){
  assert(Serial.output.find("type=TIMING_DEVIATION")!=std::string::npos);
  assert(Serial.output.find("type=HARD_LANDING")!=std::string::npos);
  assert(Serial.output.find("type=SUSPECTED_SUDDEN_ROLL")!=std::string::npos);
- assert(hapticPriority==3);startPattern(1);assert(hapticPriority==3);
+ assert(hapticPriority==2&&hapticCount==1);
+ for(int i=0;i<4;++i){mockNow+=PulseMs;updatePattern();}
+ assert(hapticPriority==3&&hapticCount==0);
+ for(int i=0;i<6;++i){mockNow+=PulseMs;updatePattern();}
+ assert(hapticPhases==0&&hapticCount==0);
+ auto duplicate=GaitEvents::make(GaitEvents::SuddenRoll,300);
+ duplicate.data.alert={42,7,300,216};
+ assert(!processPacket(duplicate));
+ assert(hapticPhases==0&&hapticCount==0);
  auto c=GaitEvents::make(GaitEvents::Contact,500);c.data.contact={1000,160,0,0,GaitEvents::Calibrated|GaitEvents::ValidInterval,20,5};
  processPacket(c);assert(Serial.output.find("type=WITHIN_BASELINE")!=std::string::npos);
  auto impact=GaitEvents::make(GaitEvents::HardLanding,501);
@@ -40,12 +48,12 @@ int main(){
  receivePacket(nullptr,reinterpret_cast<uint8_t*>(&raw),19,true);assert(invalidPackets.load()==1);
  auto newStatus=GaitEvents::make(GaitEvents::Status,100);newStatus.data.status={43,GaitEvents::Running,0,0,0};
  processPacket(newStatus);assert(bootSession==43&&!seenAlert&&!seenBaseline);
- std::cout<<"PASS wrist session gate, numeric units, alert labels, haptic priority, BLE controls, overflow accounting\n";
+ std::cout<<"PASS wrist session gate, numeric units, alert labels, queued haptics, BLE controls, overflow accounting\n";
 
  // Reproduce the failure: BLE connects, the data characteristic exists,
  // but the cached service has no writable control characteristic.
  subscribed=false;
- stopPattern();
+ clearPatterns();
  client->service.controlAvailable=false;
  discovered.store(new BLEAdvertisedDevice);
  connectFoot();

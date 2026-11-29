@@ -8,14 +8,14 @@ int main(){
  Detector d;uint32_t t=0;int ready=0,timing=0,hard=0,roll=0,contacts=0,accepted=0;
  auto step=[&](unsigned interval,float peak,float rate,bool enable=true,bool clipped=false){
   Result last;
-  for(unsigned k=0;k<interval;k+=10){t+=10;auto r=d.observe(t,k==100?peak:1.0f,(k>=100&&k<=130)?rate:0.0f,clipped&&k==100,enable);
+  for(unsigned k=0;k<interval;k+=10){t+=10;auto r=d.observe(t,k==100?peak:1.0f,k==100?peak:1.0f,(k>=100&&k<=130)?rate:0.0f,clipped&&k==100,enable);
    ready+=r.baselineReady;timing+=r.timingAlert;hard+=r.hardLanding;roll+=r.suddenRoll;contacts+=r.contact;accepted+=r.baselineAccepted;if(r.contact)last=r;
   }return last;
  };
  for(int i=0;i<21;++i)step(1000,1.6f,0);
  assert(d.calibrated()&&ready==1&&accepted==20&&contacts==21);
- assert(d.baselineStrideMs()==1000&&d.strideToleranceMs()==150);
- assert(std::fabs(d.impactThresholdG()-2.16f)<0.001f);
+ assert(d.baselineStrideMs()==1000&&d.strideToleranceMs()==180);
+ assert(std::fabs(d.impactThresholdG()-2.65f)<0.001f);
  assert(timing==0&&hard==0&&roll==0);
  for(int i=0;i<8;++i)step(1300,1.6f,0);
  assert(timing==1); // active alert does not retrigger each step
@@ -23,10 +23,10 @@ int main(){
  for(int i=0;i<8;++i)step(1300,1.6f,0);
  assert(timing==2); // reset after a full normal window
  step(1000,3.0f,0);assert(hard>=1);
- int before=roll;step(1000,1.6f,400,false);assert(roll==before);
- step(1000,1.6f,400,true);assert(roll==before+1);
- auto clipped=step(1000,8.0f,400,true,true);assert(clipped.clipped&&!clipped.suddenRoll&&!clipped.hardLanding);
- auto gap=d.observe(t+40,1.0f,0,false);assert(gap.gap&&d.calibrated());
+ int before=roll;step(1000,1.6f,600,false);assert(roll==before);
+ step(1000,1.6f,600,true);assert(roll==before+1);
+ auto clipped=step(1000,8.0f,600,true,true);assert(clipped.clipped&&!clipped.suddenRoll&&!clipped.hardLanding);
+ auto gap=d.observe(t+40,1.0f,1.0f,0,false);assert(gap.gap&&d.calibrated());
  d.interrupt();assert(d.calibrated());
  auto first=step(1000,1.6f,0);assert(!first.intervalValid);
  step(2200,1.6f,0);auto slow=step(2200,1.6f,0);assert(!slow.intervalValid);
