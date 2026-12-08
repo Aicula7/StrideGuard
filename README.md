@@ -93,4 +93,4 @@ Single-character commands can be sent over USB Serial to either board (the wrist
 
 ## Repository cleanup
 
-Earlier component bring-up sketches, hand-motion bench demos, synthetic algorithm simulations, and the legacy web dashboard prototype were removed from the active tree to keep the repository focused on the deployable V2 system (`Foot pod/`, `Wrist unit/`, and `StrideGuard App/`). All prior development work remains accessible in Git history. Keep repository filenames, code, comments, and documentation in English.
+Earlier component bring-up sketches, hand-motion bench demos, synthetic algorithm simulations, and the legacy web dashboard prototype were removed from the active tree to keep the repository focused on the current deployable system (`Foot pod/`, `Wrist unit/`, and `StrideGuard App/`). All prior development work remains accessible in Git history.
