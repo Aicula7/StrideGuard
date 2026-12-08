@@ -1,100 +1,96 @@
 # StrideGuard
 
-ECE 590 running-gait monitoring prototype: a shoe-mounted IMU and XIAO ESP32-C3 send data over BLE to an Adafruit ESP32-S3 Feather wrist unit with a DRV2605L haptic driver. The intended system monitors sustained deviation from a runner's initial baseline and presents the same processed information on a mobile-friendly dashboard.
+ECE 590 (Ubiquitous Computing) wearable gait-monitoring prototype: a shoe-mounted IMU and Seeed XIAO ESP32-C3 send compact 20-byte binary telemetry over BLE to an Adafruit Feather ESP32-S3 wrist gateway with a DRV2605L haptic driver. The system learns a personalized gait baseline on-device, triggers differentiated haptic alerts upon sustained deviations or impacts, and streams live telemetry to the native StrideGuard iOS app for real-time graphing and persistent session tracking.
 
-The V2 system (`Foot pod/`, `Wrist unit/`, and `StrideGuard App/`) implements the full end-to-end BLE pipeline: on-device 100 Hz stride/impact/roll detection, 20-byte binary BLE telemetry, differentiated 1/2/3-pulse wrist haptic alerts, and a native SwiftUI iOS dashboard with multi-scale real-time graphing and persistent on-device session storage.
+## Repository contents
 
-## Current projects
-
-| Directory | Purpose | Current status |
+| Path | Purpose | Details |
 | --- | --- | --- |
-| `Foot pod/` | Deployment V2 shoe-mounted foot firmware (`foot_gait_monitor.ino`, `GaitMonitor.h`, `GaitEventProtocol.h`, `WalkingConfig.h`) | Active; 100 Hz IMU acquisition, 20-stride baseline engine, cold-boot I2C retry for LiPo power, `+9 dBm` (`ESP_PWR_LVL_P9`) BLE TX power |
-| `Wrist unit/` | Deployment V2 dual-role BLE wrist gateway and DRV2605L haptic controller (`wrist_gait_monitor.ino`, `GaitEventProtocol.h`) | Active; connects to foot pod, drives 1/2/3-pulse alerts, and forwards 20-byte V2 telemetry to the iOS app over BLE |
-| `StrideGuard App/` | Native iOS app (`ContentView.swift`, `MyApp.swift`, `GaitV2Parser.swift`) built with SwiftUI, Charts, and CoreBluetooth | Active; live cadence/speed/roll telemetry, `30s`/`1m`/`5m`/`All` dynamic-Y charts, permanent calibration latch, JSON session persistence |
-| `firmware/strideguard_v2/` | V2 firmware reference sources, Python PC walk logger (`pc_logger/record_walk.py`), and C++ host unit tests (`tests/run_tests.py`) | Reference & automated verification; see [V2 guide](firmware/strideguard_v2/README.md) and [phone test guide](firmware/strideguard_v2/PHONE_TEST.md) |
-| `firmware/foot_hand_motion_test/` | Calibration gestures plus independent real 50 Hz motion samples over BLE | Protocol v2; Foot `c`/`m` controls sample streaming; current edits checked with host simulation |
-| `firmware/wrist_hand_motion_test/` | 20-interval calibration, then fixed-threshold vigorous-motion detection | 500 ms RMS windows; four high windows latch an alarm until `s`; current edits checked with host simulation |
-| `firmware/foot_full_ble_test/` | Foot IMU acquisition and BLE notification server | Original full hardware-test source preserved |
-| `firmware/wrist_full_system_test/` | BLE receiver, wrist IMU, and manual vibration test | Original full hardware-test source preserved; no automatic gait detector integrated |
-| `algorithm_demo/gait_stability_sim/` | Independent baseline-relative stride-timing simulation | Software detector tested on generated events; no real IMU input |
-| `app/` | Web dashboard (React + TypeScript) | Demo sessions and USB processed-metric input; not yet connected to the firmware's raw output |
+| `Foot pod/foot_gait_monitor/` | Shoe-mounted V2 foot pod firmware (`foot_gait_monitor.ino` and headers) | 100 Hz IMU acquisition, on-device 20-stride baseline engine, cold-boot I2C retry for LiPo power, `+9 dBm` (`ESP_PWR_LVL_P9`) BLE TX power, and FreeRTOS priority queues |
+| `Wrist unit/wrist_gait_monitor.ino` | Dual-role BLE wrist gateway and haptic controller firmware | Connects to the foot pod over BLE, drives 1/2/3-pulse DRV2605L haptic alerts, and relays 20-byte V2 telemetry to the iOS app |
+| `StrideGuard App/` | Native iOS application (`ContentView.swift`, `MyApp.swift`, `GaitV2Parser.swift`) | SwiftUI, Charts, and CoreBluetooth dashboard with `30s`/`1m`/`5m`/`All` dynamic-Y live graphing, permanent calibration lock, and JSON disk persistence |
+| `.gitignore` | Git ignore rules | Excludes macOS metadata, Xcode build/user caches, and compiled firmware artifacts |
+| `README.md` | Project documentation | Hardware wiring, BLE protocol summary, setup, and shoe-mounted testing procedure |
 
-## Start here: full V2 shoe-mounted system and iOS app
+## Hardware overview
 
-### 1. Upload the V2 firmware
-Keep every sketch independent with all accompanying headers in its own folder:
+### 1. Foot pod
+* **Microcontroller:** Seeed Studio XIAO ESP32-C3
+* **IMU:** Adafruit LSM6DS3TRC (6-DOF accelerometer/gyroscope at I2C address `0x6A`, `±8g`, `±2000 dps`, 104 Hz ODR)
+* **Wiring (I2C at 400 kHz):** `SDA -> D4`, `SCL -> D5`, `3V3 -> VIN`, `GND -> GND`
+* **Power & Mounting:** Powered by a 3.7 V LiPo battery (or USB-C during flashing). Mount inside a non-conductive 3D-printed shoe enclosure (PLA/PETG/TPU, avoiding carbon-fiber or metallic filaments) over the shoe laces/instep with the XIAO ceramic chip antenna facing upward/outward and kept clear of the LiPo battery pouch.
 
-1. **Foot Pod (`Foot pod/foot_gait_monitor.ino`):**
-   - Select **Seeed XIAO ESP32C3** (`D4`/`D5` I2C to `Adafruit_LSM6DS3TRC` at `0x6A`, 400 kHz).
-   - Keep `GaitEventProtocol.h`, `GaitMonitor.h`, and `WalkingConfig.h` in `Foot pod/`.
-   - Upload and disconnect USB to run on a 3.7 V LiPo battery. Cold-boot I2C retries and `ESP_PWR_LVL_P9` TX power are enabled for shoe-mounted battery operation.
-   - When mounting in a 3D-printed shoe enclosure, mount on the top laces/instep with the XIAO ceramic antenna facing upward/outward and kept clear of the LiPo battery pouch.
-2. **Wrist Unit (`Wrist unit/wrist_gait_monitor.ino`):**
-   - Select **Adafruit Feather ESP32-S3 No PSRAM** with **Tools > USB CDC On Boot: Enabled**.
-   - Keep `GaitEventProtocol.h` in `Wrist unit/` and connect the DRV2605L haptic driver on the board's default I2C pins.
-   - Upload and verify at **115200 baud** (if connected over USB) that the wrist advertises `StrideGuard_Wrist_Gait_V2` (`Service: 87654321-4321-4321-4321-BA0987654321`, `Notify Char: FEDCBAFE-4321-4321-4321-FEDCBAFEDCBA`).
+### 2. Wrist unit
+* **Microcontroller:** Adafruit Feather ESP32-S3 (No PSRAM)
+* **Haptic Driver:** Adafruit DRV2605L connected to the board's default I2C pins
+* **Power:** 3.7 V LiPo battery or USB-C
 
-### 2. Build and run the iOS app (`StrideGuard App/`)
-1. Open `StrideGuard App/StrideGuard App.xcodeproj` in Xcode on macOS and select a physical iPhone target.
-2. Ensure Bluetooth access is enabled in iOS **Settings > StrideGuard**, and disconnect/close third-party BLE utilities (such as LightBlue or nRF Connect) so the wrist peripheral slot is free.
-3. Build and run (`Cmd + R`). The app automatically scans for and subscribes to `StrideGuard_Wrist_Gait_V2`.
+## BLE V2 binary protocol
 
-### 3. Calibration, monitoring, and alerts
-1. Power on the foot pod and wrist unit, then stand still for **3 seconds** (`StartupSettleMs`) until both **Wrist Gateway** and **Foot Sensor (V2)** display **Streaming** in the app (a 12-second packet grace window prevents UI flickering during brief shoe-mounted RF drops).
-2. Tap **Start Live Session** and walk steadily for **20 strides** (8 strides in handheld profile). The app displays real step-count progress (`CALIBRATING (x/20)`) and locks permanently to **CALIBRATED • WALKING** once the baseline is ready.
-3. Stopping for >2.5 seconds transitions the badge to **CALIBRATED • STOPPED** while preserving the baseline and session metrics—calibration never resets unless the foot pod physically reboots or receives a reset command.
-4. **Haptic & App Alerts:**
-   - **1 Pulse:** Timing Deviation (sustained stride interval outlier)
-   - **2 Pulses:** Hard Landing (peak impact acceleration above personalized threshold)
-   - **3 Pulses:** Suspected Sudden Roll (when anatomical roll axis is confirmed)
-5. **Live Graphing & Persistence:** Switch the live cadence chart between `30s`, `1m`, `5m`, and `All` with automatic dynamic Y-axis scaling. Tap **End** -> **Save Session** to persist sessions to `Documents/strideguard_sessions_v2.json` so History, 7-Day Step Volume, and Trends survive app force-closes.
+All telemetry exchanged across the foot pod, wrist gateway, and iOS app uses a fixed 20-byte packed struct (`magic = 0x5347` / `"SG"`, `version = 2`):
 
-### Serial / BLE control commands (`115200 baud`)
-Send single-character commands over USB Serial to either the foot pod or wrist unit (forwarded over BLE): `w` (walking profile, 20 strides), `d` (handheld profile, 8 strides), `x`/`y`/`z` (confirm roll axis and reset baseline), `n` (disable roll detection and reset baseline), `r` (reset baseline), `p`/`g` (pause/resume monitoring), and `s` (request `Status`/`Baseline`).
+| Packet Kind | ID | Purpose |
+| --- | --- | --- |
+| `Raw` | `1` | 50 Hz downsampled 6-axis IMU trace (milli-g and 0.1 deg/s) |
+| `Contact` | `2` | Per-stride summary: stride interval (ms), peak impact (centi-g), roll peak (dps), roll angle (0.1 deg), flags, and baseline progress |
+| `Baseline` | `3` | Learned personal baseline: stride center (ms), tolerance (ms), and impact threshold (centi-g) |
+| `Status` | `4` | 1 Hz heartbeat: boot session ID, state flags, and drop/gap diagnostics |
+| `Timing` | `5` | Timing deviation alert (1 haptic pulse) |
+| `HardLanding` | `6` | Hard landing alert (2 haptic pulses) |
+| `SuddenRoll` | `7` | Suspected sudden roll alert (3 haptic pulses) |
+| `Ack` | `8` | Command acknowledgement with updated state flags and baseline progress |
 
-### V2 host tests and PC logger
-Run the V2 C++ host test suite or USB walk logger from the repository root:
+### Phone BLE GATT bridge (Wrist unit to iOS app)
+* **Advertised Name:** `StrideGuard_Wrist_Gait_V2`
+* **Service UUID:** `87654321-4321-4321-4321-BA0987654321`
+* **Notify Characteristic UUID:** `FEDCBAFE-4321-4321-4321-FEDCBAFEDCBA`
 
-```sh
-python3 firmware/strideguard_v2/tests/run_tests.py
-python3 firmware/strideguard_v2/pc_logger/record_walk.py
-```
+## Setup and upload
 
-## Bench test: move the real foot module by hand
+Keep the foot pod and wrist unit sketches independent with all required headers in their respective sketch folders.
 
-Use the [quick test checklist](firmware/QUICK_TEST.md) for the complete procedure from wrist reset through calibration, automatic alarm, acknowledgement, and recovery.
+### 1. Upload the foot pod firmware
+1. Open `Foot pod/foot_gait_monitor/foot_gait_monitor.ino` in Arduino IDE.
+2. Select board **XIAO_ESP32C3** and its serial port.
+3. Click **Upload**. Once flashed, disconnect USB to run untethered on LiPo battery power (cold-boot I2C retries and `ESP_PWR_LVL_P9` TX power are enabled automatically).
 
-Follow the [two-window hand-motion guide](firmware/HAND_MOTION_TEST.md). Open `firmware/foot_hand_motion_test/foot_hand_motion_test.ino` in the foot window and `firmware/wrist_hand_motion_test/wrist_hand_motion_test.ino` in the wrist window. Upload both to their actual boards. Keep all accompanying headers in their respective sketch folders.
+### 2. Upload the wrist unit firmware
+1. Open `Wrist unit/wrist_gait_monitor.ino` in Arduino IDE.
+2. Select board **Adafruit Feather ESP32-S3 No PSRAM** and set **Tools > USB CDC On Boot** to **Enabled**.
+3. Click **Upload**. If monitoring over USB at **115200 baud**, verify that the wrist starts advertising `StrideGuard_Wrist_Gait_V2`.
 
-This test reads the real Foot IMU. Upload **both matching protocol-v2 sketches** with their headers. Send `c` to Foot to keep continuous sample transmission off, then send `r` to Wrist. Perform at least 21 evenly spaced tilt-and-hold gestures to collect 20 valid intervals, and wait for `BASELINE_READY`. Pauses retain calibration progress.
+### 3. Build and run the iOS app
+1. Open the Xcode project inside `StrideGuard App/` on macOS and select a physical iPhone target (CoreBluetooth requires physical hardware).
+2. Confirm Bluetooth access is enabled in iOS **Settings > StrideGuard**.
+3. Disconnect and force-close third-party BLE utilities (such as LightBlue or nRF Connect) so they do not occupy the wrist unit's BLE peripheral slot.
+4. Build and run (`Cmd + R`). The app automatically scans for, connects to, and subscribes to `StrideGuard_Wrist_Gait_V2`.
 
-After calibration, send **`m` to Foot** to enable the continuous sample stream. **Continuous motion samples replace gesture timing as the alarm input**. Hold still or move gently for STABLE; move the module continuously and vigorously for about 3-4 seconds to test the alarm. No metronome, quiet hold, or new gesture events are needed in this stage. Each 500 ms window computes acceleration-deviation and gyro RMS. Four consecutive windows above the fixed demo limits enter UNSTABLE and latch continuous vibration; `s` stops vibration and keeps the baseline. The timing baseline is retained but does not set the fixed intensity thresholds. These are adjustable bench-demo limits, not validated gait criteria. See the [copy/paste update map](firmware/ARDUINO_UPDATE.md) and [full technical guide](firmware/HAND_MOTION_TEST.md).
+## Shoe-mounted testing and calibration
 
-## Optional synthetic-input algorithm simulation
+1. **Power on and settle:** Power on the battery-backed foot pod and the wrist unit, then stand still for **3 seconds** (`StartupSettleMs`) until both **Wrist Gateway** and **Foot Sensor (V2)** show **Streaming** in the app. A 12-second packet grace window prevents UI flickering during brief shoe-mounted RF dips.
+2. **Start and calibrate:** Choose **Walking** or **Running**, tap **Start Live Session**, and walk steadily for **20 strides** (8 strides in handheld profile). The status pill tracks real stride progress (`CALIBRATING (x/20)`) and locks permanently to **CALIBRATED • WALKING** once the baseline is ready.
+3. **Stop and resume behavior:** Standing still for more than 2.5 seconds transitions the badge to **CALIBRATED • STOPPED** while retaining the baseline and session totals. Calibration never reverts back to `CALIBRATING` unless the foot pod is physically power-cycled or explicitly reset.
+4. **Haptic and app alerts:**
+   * **1 Pulse:** Timing Deviation (sustained stride interval outlier)
+   * **2 Pulses:** Hard Landing (peak impact acceleration exceeding personalized threshold)
+   * **3 Pulses:** Suspected Sudden Roll (when anatomical roll axis is confirmed)
+5. **Live graphing and persistent storage:** Switch the real-time cadence chart between `30s`, `1m`, `5m`, and `All` with automatic dynamic Y-axis scaling. Tap **End** and **Save Session** to write sessions to `Documents/strideguard_sessions_v2.json` so **Session History**, **Trends**, and **7-Day Step Volume** persist after force-closing the app.
 
-Open `algorithm_demo/gait_stability_sim/gait_stability_sim.ino` in Arduino IDE. Keep `GaitStabilityDetector.h` in the same folder. Upload to the actual wrist board using the team's validated board/USB settings. No foot node, IMU, or motor is needed with the default settings.
+### Serial / BLE control commands (115200 baud)
+Single-character commands can be sent over USB Serial to either board (the wrist forwards them to the foot pod over BLE):
+* `w` / `d` — Select **Walking** profile (20-stride baseline) or **Handheld** profile (8-stride baseline)
+* `x` / `y` / `z` — Confirm heel-to-toe roll axis and enable sudden-roll detection (resets baseline)
+* `n` — Disable roll detection (resets baseline)
+* `r` — Reset baseline calibration
+* `p` / `g` — Pause or resume monitoring
+* `s` — Request an immediate `Status` and `Baseline` packet refresh
 
-Open Serial Monitor at **115200 baud**, wait about **22.5 seconds** for `BASELINE_READY`, then send `u` for sustained irregular timing, `n` for recovery, or `s` for a single disturbance. See the [algorithm guide](algorithm_demo/README.md) for parameters, commands, validation, and optional motor output.
+## Troubleshooting
 
-This is a separate sketch. Uploading it replaces the wrist's running BLE firmware. To restore the hardware test, upload `Wrist unit/wrist_gait_monitor.ino` (for V2) or `firmware/wrist_full_system_test/wrist_full_system_test.ino` (for the original hardware test) again. Keep every sketch independent; never combine their `setup()` and `loop()` functions.
-
-## Original hardware tests
-
-Open each `.ino` from its own matching folder under `firmware/`. Select the actual board and port separately. The foot source assumes XIAO ESP32-C3 with D4/D5 for I2C. The wrist uses the selected board's default I2C pins. Both require an IMU at `0x6A`; the wrist also requires its DRV2605L before starting BLE.
-
-Start the foot first, then reset the wrist. The wrist scans once for five seconds. Use **115200 baud** and send `v` to the wrist for the existing manual vibration test. These original sketches stream raw six-axis readings with no gait-event extraction or automatic alert logic and are preserved for baseline hardware bring-up.
-
-## Web app and VS Code
-
-Open `StrideGuard.code-workspace` for the whole repository. Its default terminal opens in `app/`. With Node.js 24 LTS installed:
-
-```sh
-npm ci
-npm run dev
-```
-
-The workspace also provides app build/test tasks and browser debugging. See the [desktop development guide](app/VS_CODE.md) and [app data format](app/README.md).
+* **App stays on "Scanning" or fails to connect:** Force-close LightBlue or nRF Connect if open, confirm Bluetooth permission is enabled for StrideGuard in iOS Settings, and tap **Scan for Wrist Unit**.
+* **Foot pod flickers between "Streaming" and "Connected (Weak RF)" in the shoe enclosure:** Keep the XIAO ceramic antenna clear of the LiPo battery foil, secure I2C leads against heel-strike vibration, and confirm `foot_gait_monitor.ino` is flashed with `ESP_PWR_LVL_P9`.
+* **No Serial Monitor output on Feather ESP32-S3:** Verify **Tools > USB CDC On Boot** is **Enabled**, re-select the serial port after flashing, and press the board's **RST** button once.
 
 ## Repository cleanup
 
-The nine early component-only sketches were removed from the current tree. Their source remains in Git history. The two full hardware-test sketches were moved into Arduino-compatible directories without changing their contents, and the active V2 deployment sources live in `Foot pod/`, `Wrist unit/`, and `StrideGuard App/`. Keep repository filenames, code, comments, documentation, and workspace configuration in English.
+Earlier component bring-up sketches, hand-motion bench demos, synthetic algorithm simulations, and the legacy web dashboard prototype were removed from the active tree to keep the repository focused on the deployable V2 system (`Foot pod/`, `Wrist unit/`, and `StrideGuard App/`). All prior development work remains accessible in Git history. Keep repository filenames, code, comments, and documentation in English.
